@@ -50,7 +50,7 @@ def dry_run(cfg, spec):
     start, end = window(cfg["roles"]["evaluation"])
     context = cfg["detection"]["context_length"]
     _baseline_kind(spec, context)
-    return {"meters": cfg["meters"], "signal": SIGNAL, "model": spec,
+    return {"meters": cfg["meters"], "signal": cfg["detection"].get("signal", SIGNAL), "model": spec,
             "output_start": start.isoformat(), "output_end": end.isoformat(),
             "output_points": int((end - start).total_seconds() / 60) * len(cfg["meters"]),
             "context_minutes": context, "sampling_seconds": 60,
@@ -75,6 +75,7 @@ def _days(cfg, meter, stage):
     """Yield a complete grid with history; never load more than one prepared day."""
     first = window(cfg["roles"]["scale"])[0] - pd.Timedelta(minutes=cfg["detection"]["context_length"])
     end = window(cfg["roles"]["evaluation"])[1]
+    signal = cfg["detection"].get("signal", SIGNAL)
     available = set(stage["prepared_parts"])
     day = first.floor("D")
     while day < end:
@@ -82,7 +83,15 @@ def _days(cfg, meter, stage):
         grid = pd.date_range(start, stop, freq="min", inclusive="left")
         relative = f"prepared/{meter}/{day:%Y-%m-%d}.parquet"
         if relative in available:
-            frame = pd.read_parquet(Path(cfg["staged"]) / relative).set_index("timestamp_utc").reindex(grid)
+            frame = pd.read_parquet(Path(cfg["staged"]) / relative).set_index("timestamp_utc")
+            if signal != SIGNAL:
+                fields = ("actual", "minimum", "maximum", "observation_count", "coverage_fraction",
+                          "max_gap_seconds", "usable", "quality_flags")
+                if any(f"{signal}__{field}" not in frame for field in fields):
+                    raise ValueError(f"stage does not contain signal {signal}: {relative}")
+                for field in fields:
+                    frame[field] = frame[f"{signal}__{field}"]
+            frame = frame.reindex(grid)
         else:
             frame = pd.DataFrame(index=grid)
         defaults = {"actual": np.nan, "usable": False, "observation_count": 0,
@@ -194,6 +203,9 @@ def detect_derconnect(cfg, spec, out, *, forecaster=None, device="cpu", resume=F
     if out.exists() and not resume:
         raise FileExistsError(out)
     stage = stage_manifest(cfg)
+    signal = cfg["detection"].get("signal", SIGNAL)
+    if signal != SIGNAL and signal not in stage.get("signals", []):
+        raise ValueError(f"stage does not contain signal {signal}; prepare a new stage")
     baseline = _baseline_kind(spec, cfg["detection"]["context_length"])
     annotations = load_annotations(cfg.get("annotations"))
     roles = {k: window(v) for k, v in cfg["roles"].items()}
@@ -202,7 +214,7 @@ def detect_derconnect(cfg, spec, out, *, forecaster=None, device="cpu", resume=F
         if meter not in stage["ranges"]:
             raise ValueError(f"requested meter absent from staging: {meter}")
         for role in ("scale", "calibration"):
-            if not exploratory and not covers_normal(annotations, meter, SIGNAL, *roles[role]):
+            if not exploratory and not covers_normal(annotations, meter, signal, *roles[role]):
                 raise ValueError(f"approved reviewed-normal {role} window required for {meter}")
     if forecaster is None:
         from sarsim_fm.models import load_derconnect_forecaster
@@ -296,7 +308,7 @@ def detect_derconnect(cfg, spec, out, *, forecaster=None, device="cpu", resume=F
 
             cs = score(np.array(cal_y), np.array(cal_q))
             threshold = fit_thresholds(cs, np.ones(len(cs)), cfg["calibration"]["target_fpr"]).thresholds[1]
-            cal_record = {"meter_id": meter, "signal": SIGNAL, "threshold": threshold,
+            cal_record = {"meter_id": meter, "signal": signal, "threshold": threshold,
                           "residual_scale": scale, "scale_points": len(scale_y),
                           "calibration_points": len(cal_y), "baseline_review_status":
                           "unverified" if exploratory else "approved", "exploratory": exploratory,
@@ -311,7 +323,7 @@ def detect_derconnect(cfg, spec, out, *, forecaster=None, device="cpu", resume=F
                 if any(expected.get(k) != cal_record[k] for k in cal_record):
                     raise ValueError("locked calibration record mismatch")
             ident = {"schema_version": VERSION, "run_id": run_id, "detector_id": detector_id,
-                     "model_name": spec, "meter_id": meter, "signal": SIGNAL}
+                     "model_name": spec, "meter_id": meter, "signal": signal}
             quality_open = None
             for path in spool:
                 frame = pd.read_parquet(path)

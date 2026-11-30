@@ -18,6 +18,9 @@ REVIEW_CATEGORIES = ["expected_operation", "measurement_issue", "potential_opera
 
 def make_injections(cfg, out):
     stage = stage_manifest(cfg)
+    signal = cfg["detection"].get("signal", SIGNAL)
+    if signal != SIGNAL and signal not in stage.get("signals", []):
+        raise ValueError(f"stage does not contain signal {signal}; prepare a new stage")
     spec = cfg["injections"]
     out = Path(out)
     if out.exists():
@@ -40,7 +43,7 @@ def make_injections(cfg, out):
             a, b = window(cfg["roles"][key])
             if start < b and end > a:
                 raise ValueError("injections cannot alter calibration or scale windows")
-        if not covers_normal(annotations, meter, SIGNAL, start, end):
+        if not covers_normal(annotations, meter, signal, start, end):
             raise ValueError("injection backgrounds require approved reviewed-normal windows")
         if (end - start).total_seconds() > 86400:
             raise ValueError("v1 injection fixture backgrounds are capped at one day")
@@ -50,6 +53,9 @@ def make_injections(cfg, out):
                 day = pd.Timestamp(Path(name).stem, tz="UTC")
                 if day < end and day + pd.Timedelta(days=1) > start:
                     frame = pd.read_parquet(Path(cfg["staged"]) / name)
+                    if signal != SIGNAL:
+                        for field in ("actual", "usable", "quality_flags"):
+                            frame[field] = frame[f"{signal}__{field}"]
                     frames.append(frame[(frame.timestamp_utc >= start) & (frame.timestamp_utc < end)])
         if not frames:
             raise ValueError("no injection background data")
@@ -82,7 +88,7 @@ def make_injections(cfg, out):
                           "background_start": start.isoformat(), "background_end": end.isoformat(),
                           "background_sha256": before, "resolution_seconds": 60,
                           "preparation_id": stage["preparation_id"]})
-        labels.append({"scenario_id": scenario_id, "meter_id": meter, "signal": SIGNAL,
+        labels.append({"scenario_id": scenario_id, "meter_id": meter, "signal": signal,
                        "start": label_start.isoformat(), "end": label_end.isoformat(),
                        "label": "unknown" if spec["kind"] == "dropout" else "anomaly",
                        "label_source": "injected_derconnect", "review_status": "approved",
@@ -104,6 +110,7 @@ def review_bundle(run, out, compare_run=None, *, isolated_count=0):
     run, out = Path(run), Path(out)
     reader = BundleReader(run)
     manifest = reader.manifest
+    signal = manifest["resolved_config"]["detection"].get("signal", SIGNAL)
     if out.exists():
         raise FileExistsError(out)
     settings = manifest["resolved_config"].get("review", {})
@@ -124,6 +131,8 @@ def review_bundle(run, out, compare_run=None, *, isolated_count=0):
     isolated, isolated_seen = [], 0
     isolated_rng = np.random.default_rng(settings.get("seed", 42) + 1)
     other = verify_bundle(compare_run) if compare_run else None
+    if other and other["resolved_config"]["detection"].get("signal", SIGNAL) != signal:
+        raise ValueError("comparison run must use the same signal")
     for name in manifest["prediction_parts"]:
         frame = pd.read_parquet(run / name)
         for row in frame.loc[frame.anomaly_flag.eq(1) & ~frame.event_member].itertuples():
@@ -168,10 +177,10 @@ def review_bundle(run, out, compare_run=None, *, isolated_count=0):
     for meter, start, reason in sorted(set(windows), key=str):
         end = start + pd.Timedelta(seconds=width)
         review_id = object_hash([manifest["run_id"], meter, start.isoformat(), reason])[:24]
-        frame = reader.window(meter, SIGNAL, manifest["detector_id"], start, end)
+        frame = reader.window(meter, signal, manifest["detector_id"], start, end)
         if not frame.empty:
             frame.to_parquet(out / f"{review_id}.parquet", index=False)
-        templates.append({"review_id": review_id, "meter_id": meter, "signal": SIGNAL,
+        templates.append({"review_id": review_id, "meter_id": meter, "signal": signal,
                           "start": start.isoformat(), "end": end.isoformat(), "selection_reason": reason,
                           "category": "uncertain", "review_status": "pending", "reviewer": "", "notes": ""})
     pd.DataFrame(templates, columns=["review_id", "meter_id", "signal", "start", "end",

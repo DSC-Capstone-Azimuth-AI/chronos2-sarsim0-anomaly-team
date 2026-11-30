@@ -101,7 +101,7 @@ def inspect_bundle(source, out, targets=None):
     return report
 
 
-def extract_context(staged, meter, target, length):
+def extract_context(staged, meter, target, length, signal="total_active_power"):
     """Only preceding valid UTC bins; checksums cover exactly the partitions read."""
     staged = Path(staged)
     manifest = json.loads((staged / "stage-manifest.json").read_text())
@@ -121,6 +121,12 @@ def extract_context(staged, meter, target, length):
         if file_hash(staged / name) != manifest["prepared_hashes"][name]:
             raise ValueError(f"context partition hash mismatch: {name}")
         f = pd.read_parquet(staged / name)
+        if signal != "total_active_power":
+            for field in ("actual", "usable"):
+                column = f"{signal}__{field}"
+                if column not in f:
+                    raise ValueError(f"context stage lacks {signal}")
+                f[field] = f[column]
         frames.append(f[(f.timestamp_utc >= start) & (f.timestamp_utc < target)])
         hashes[name] = manifest["prepared_hashes"][name]
     if not frames:
@@ -193,7 +199,7 @@ def reproduce(source, staged, out, *, device="cuda", targets=None, forecaster=No
         raise ValueError("diagnostic scope is one meter")
     meter = config["meters"][0]
     detector = reader.manifest["detector_id"]
-    signal = "total_active_power"
+    signal = config["detection"].get("signal", "total_active_power")
     for length in scope["contexts"]:
         contexts, selected, actuals, metadata = [], [], [], []
         for target in scope["targets"]:
@@ -203,7 +209,7 @@ def reproduce(source, staged, out, *, device="cuda", targets=None, forecaster=No
                 missing.append({"target": target, "context": length, "reason": "target_outside_source"})
                 continue
             try:
-                x, meta = extract_context(staged, meter, t, length)
+                x, meta = extract_context(staged, meter, t, length, signal=signal)
             except ValueError as exc:
                 missing.append({"target": target, "context": length, "reason": str(exc)})
                 continue

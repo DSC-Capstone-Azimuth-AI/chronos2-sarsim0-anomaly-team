@@ -184,7 +184,7 @@ _DERCONNECT_SCHEMA = {
     "roles": {k: _WINDOW_SCHEMA for k in
               ("scale", "calibration", "heldout_normal", "development", "evaluation")},
     "calibration": {"exploratory": _VALUE, "target_fpr": _VALUE, "max_points": _VALUE},
-    "detection": {"context_length": _VALUE, "batch_size": _VALUE,
+    "detection": {"context_length": _VALUE, "batch_size": _VALUE, "signal": _VALUE,
                   "min_run_seconds": _VALUE, "merge_gap_seconds": _VALUE},
     "injections": {"seed": _VALUE, "kind": _VALUE, "severity": _VALUE,
                    "duration_seconds": _VALUE, "windows": _VALUE},
@@ -204,6 +204,8 @@ def validate_derconnect(config):
         raise ValueError(f"missing DERCONNECT fields: {sorted(required - config.keys())}")
     for section in ("preparation", "calibration", "detection"):
         expected = set(_DERCONNECT_SCHEMA[section])
+        if section == "detection":
+            expected -= {"signal"}
         if not expected <= config[section].keys():
             raise ValueError(f"missing {section} fields: {sorted(expected - config[section].keys())}")
     if type(config.get("locked", False)) is not bool:
@@ -231,6 +233,8 @@ def validate_derconnect(config):
     if not config["meters"] or len(set(config["meters"])) != len(config["meters"]):
         raise ValueError("meters must be nonempty and unique")
     d = config["detection"]
+    if d.get("signal", "total_active_power") not in {"total_active_power", *prep["phase_columns"]}:
+        raise ValueError("detection.signal must be total_active_power or a configured phase column")
     for key in ("context_length", "batch_size", "min_run_seconds", "merge_gap_seconds"):
         if type(d[key]) is not int or d[key] < (0 if key == "merge_gap_seconds" else 1):
             raise ValueError(f"invalid detection.{key}")
