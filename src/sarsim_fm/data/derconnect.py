@@ -15,7 +15,7 @@ from sarsim_fm.anomaly.export import VERSION, write_json
 from sarsim_fm.anomaly.provenance import file_hash, object_hash
 from sarsim_fm.data.annotations import utc
 
-PREPARATION_VERSION = "utc-minute-v1"
+PREPARATION_VERSION = "utc-minute-v2-phase"
 
 
 def _minute(rows, start, prep):
@@ -145,6 +145,7 @@ def stage_derconnect(source, cfg, out):
             query = conn.execute("SELECT t,payload,total,reason,copies FROM raw WHERE meter=? ORDER BY t,payload",
                                  (meter,))
             raw_buffer, day_buffer, minute_rows = [], [], []
+            phase_rows = {name: [] for name in prep["phase_columns"]}
             current_bin, current_day, raw_index = None, None, 0
             first, last = None, None
 
@@ -168,12 +169,17 @@ def stage_derconnect(source, cfg, out):
                     parts.append(name)
                     day_buffer.clear()
 
-            def emit(start, values, day_buffer=day_buffer):
+            def emit(start, values, day_buffer=day_buffer, phase_rows=phase_rows):
                 nonlocal current_day
                 if current_day != start.date():
                     flush_day()
                     current_day = start.date()
-                day_buffer.append(_minute(values, start, prep))
+                prepared = _minute(values, start, prep)
+                for name, rows in phase_rows.items():
+                    phase = _minute(rows, start, prep)
+                    prepared.update({f"{name}__{key}": value for key, value in phase.items()
+                                     if key != "timestamp_utc"})
+                day_buffer.append(prepared)
 
             for time_us, group in itertools.groupby(query, key=lambda r: r[0]):
                 variants = list(group)
@@ -194,9 +200,22 @@ def stage_derconnect(source, cfg, out):
                 while current_bin < bin_start:
                     emit(current_bin, minute_rows)
                     minute_rows = []
+                    for rows in phase_rows.values():
+                        rows.clear()
                     current_bin += pd.Timedelta(minutes=1)
                 minute_rows.append((time_us, None if conflict else variants[0][2],
                                     "conflict" if conflict else variants[0][3]))
+                payload_data = json.loads(variants[0][1])
+                for name in prep["phase_columns"]:
+                    try:
+                        value = float(payload_data[name])
+                        if not np.isfinite(value):
+                            raise ValueError("nonfinite")
+                    except (TypeError, ValueError):
+                        value = None
+                    phase_rows[name].append((time_us, None if conflict else value,
+                                             "conflict" if conflict else
+                                             "invalid_phase" if value is None else ""))
                 counts["unique_timestamps"] += 1
                 counts["excluded_observations"] += int(conflict or variants[0][2] is None)
             if current_bin is not None:
@@ -210,7 +229,8 @@ def stage_derconnect(source, cfg, out):
                     "constant_channels": [k for k, (lo, hi) in sorted(channel_stats.items()) if lo == hi],
                     "channel_ranges": channel_stats, "units_status": "confirmed" if prep["units_confirmed"]
                     else "unconfirmed", "unit": prep["unit"], "prepared_parts": parts,
-                    "raw_parts": raw_parts, "complete": True}
+                    "raw_parts": raw_parts, "signals": ["total_active_power", *prep["phase_columns"]],
+                    "complete": True}
         manifest["prepared_hashes"] = {p: file_hash(out / p) for p in parts}
         manifest["raw_hashes"] = {p: file_hash(out / p) for p in raw_parts}
         manifest["preparation_id"] = object_hash({"version": PREPARATION_VERSION,
