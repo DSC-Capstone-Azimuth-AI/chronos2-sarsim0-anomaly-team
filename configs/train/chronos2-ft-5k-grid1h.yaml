@@ -1,0 +1,16 @@
+# Does building-shaped SarSim0 help on DERConnect? The chronos2-ft-5k recipe from the original
+# Chronos-2, but every training series gets the hourly building schedule from
+# `grid_profile: hourly` (src/sarsim_fm/data/sim.py): baseload, daily on/off ramps, 5 weekdays +
+# 2 quieter weekend days. Compare against chronos2-ft-5k (same recipe, generic SarSim0) with
+# scripts/derconnect/forecast_quality.py.
+#   scripts/nrp-run.sh ft5k-grid1h "sfm train configs/train/chronos2-ft-5k-grid1h.yaml --set data.num_workers=8"
+inherit: chronos2-ft-5k.yaml
+name: chronos2-ft-5k-grid1h
+
+data:
+  sarsim:
+    grid_profile: hourly
+
+eval:
+  # m4_monthly is the held-out test set; keep it out of this comparison.
+  datasets: [sim_iid, sim_ood_season, m4_quarterly]

@@ -91,6 +91,11 @@ class _GridProfileStream(IterableDataset):
         self.profile = profile
         self.seed = seed
 
+    @property
+    def batch_size(self) -> int:
+        """Chronos2Trainer reads `train_dataset.batch_size` before building the DataLoader."""
+        return self.base.batch_size
+
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
         worker_id = info.id if info is not None else 0

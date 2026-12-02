@@ -64,3 +64,15 @@ def test_tracking_is_noop_when_disabled(monkeypatch):
     assert tracking.start_run({}, "train", "x") is None
     tracking.log_eval("sim_iid", {"wql": 0.1})  # no run open: must not raise
     tracking.finish()
+
+
+def test_grid_profile_training_stream_has_batch_size():
+    """Chronos2Trainer reads `train_dataset.batch_size`; the grid-profile wrapper must expose it."""
+    from sarsim_fm.data.sim import training_stream
+
+    stream = training_stream({"context_length": 64, "prediction_length": 8, "batch_size": 2,
+                              "seed": 0, "sarsim": {"grid_profile": "hourly"}})
+    assert stream.batch_size == 2
+    batch = next(iter(stream))
+    assert tuple(batch["context"].shape) == (2, 64)
+    assert tuple(batch["future_target"].shape) == (2, 8)
