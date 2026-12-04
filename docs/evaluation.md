@@ -26,6 +26,39 @@ Held-out series are generated one per call: SarSim0 draws one set of SARIMA para
 vectorized call, so generating them in bulk would yield only a few distinct processes.
 Their seeds are far from training seeds (training worker *i* uses `data.seed + i`).
 
+### Standard sim copies (copy, don't regenerate)
+
+`sfm make-sim` is **not bit-reproducible across machines**: the same manifest (seed 1000003,
+same config) produced different `sim_iid` and `sim_ood_season` files on NRP and on a Mac,
+probably because of numba's parallel kernels. Scores from different copies cannot be compared:
+pretrained PatchTST-FM scored MASE 0.619 on one `sim_iid` copy and 0.623 on the other.
+
+The standard copies are the files on the NRP volume. Every reported sim score uses them:
+
+| Set | sha256 |
+|---|---|
+| `sim_iid` | `a038c2af4671c6161939018426d92951b40e2b6917f30747917bd8e134a9f1a2` |
+| `sim_ood_season` | `0df7f2b1c6626f1f1e1e307e0c41d7b1014edfa852034a06c45693f848b8e9a7` |
+
+To get them on a new machine, copy them instead of running `sfm make-sim`:
+
+```bash
+scripts/nrp-transfer.sh down /data/data/eval/sim_iid.parquet data/eval
+scripts/nrp-transfer.sh down /data/data/eval/sim_ood_season.parquet data/eval
+shasum -a 256 data/eval/sim_*.parquet
+```
+
+Safeguards in the code:
+- The hashes are listed in `STANDARD_SHA256` (`src/sarsim_fm/data/eval_sets.py`).
+- `sfm eval` prints a warning when a local copy doesn't match.
+- Every run records `reproducibility.dataset_sha256` in `run-config.json`. Check it before
+  comparing a run against the results tables.
+- `sfm make-sim` skips sets that already exist unless you pass `--overwrite`, and warns before
+  regenerating a standard set.
+
+The earlier local copies (`884677f2…`, `fab73197…`) are kept in `data/eval/regenerated-local-2026-12/`.
+Re-scores on the standard copies are in `outputs/sim-rescore/`.
+
 ## Metrics
 
 | Metric | Definition | Notes |

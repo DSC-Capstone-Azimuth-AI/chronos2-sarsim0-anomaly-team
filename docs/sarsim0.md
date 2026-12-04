@@ -73,8 +73,12 @@ Build the sets:
 ```bash
 uv run sfm make-sim
 uv run sfm make-sim --config configs/data/sarsim0-example.yaml --only sarsim0_iid_example
-uv run sfm make-sim --set defaults.n_series=20 --only sim_iid
+uv run sfm make-sim --set defaults.n_series=20 --only sim_iid --overwrite
 ```
+
+`make-sim` skips sets that already exist, so the last command needs `--overwrite`. It replaces the
+standard `sim_iid`; afterwards, copy the standard set back from NRP
+([evaluation.md](evaluation.md#standard-sim-copies-copy-dont-regenerate)).
 
 The output is a Parquet table with `item_id`, `context`, `target`, and
 `season_length`, plus a JSON manifest containing the resolved split
