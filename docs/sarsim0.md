@@ -116,10 +116,20 @@ Normal splits set `anomaly_kind` to `normal` and have no label interval.
 ## Grid profiles (DERConnect)
 
 Setting `grid_profile: hourly` under `sarsim:` enables a repository-level
-post-processing wrapper in `src/sarsim_fm/data/sim.py` (stripped before calling
-`SarSimConfig`, so configs without it are unchanged). It layers a positive
-baseload, trapezoidal daily duty cycle, 5-weekday/2-weekend schedule, and
-load-scaled SarSim0 residuals onto both `training_stream` and `make_heldout_split`.
+post-processing wrapper in `src/sarsim_fm/data/sim.py` (`grid_profile` and
+`grid_prob` are stripped before calling `SarSimConfig`, so configs without them
+are unchanged). It clips raw SarSim0 outliers to the `[2, 98]` percentiles and
+layers a positive baseload, trapezoidal daily duty cycle, 5-weekday/2-weekend
+schedule, and heteroskedastic load-scaled residuals onto `training_stream` and
+`make_heldout_split`.
+
+- **`grid_prob`** (default `1.0`): Fraction of series per training batch wrapped
+  by `_GridProfileStream` when `grid_profile: hourly` is set. Setting
+  `grid_prob: 0.20` (as in `configs/train/chronos2-ft-500-derconnect-1h-mix.yaml`)
+  mixes 20% hourly building profiles with 80% unmodified SarSim0 trajectories
+  to preserve out-of-domain calibration and general forecasting accuracy.
+  `make_heldout_split` always applies the profile to 100% of series when
+  `grid_profile: hourly` is enabled.
 
 Generate and visually compare against staged hourly DERConnect meters (requires
 `data/anomaly/derconnect-*.parquet`. See [docs/nrp.md](nrp.md#derconnect-data)
