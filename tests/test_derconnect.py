@@ -70,6 +70,33 @@ def points(run, manifest):
     return pd.concat([pd.read_parquet(run / p) for p in manifest["prediction_parts"]], ignore_index=True)
 
 
+def test_phase_detection_and_independent_quality(staged, tmp_path):
+    cfg, _ = staged
+    phase_cfg = copy.deepcopy(cfg)
+    phase_cfg["detection"]["signal"] = "Active_Power_B"
+    phase_cfg["calibration"]["exploratory"] = True
+    phase_cfg["annotations"] = None
+    assert dry_run(phase_cfg, "seasonal_naive:1")["signal"] == "Active_Power_B"
+    part = pd.read_parquet(Path(cfg["staged"]) / "prepared/E2451/2026-01-02.parquet")
+    bad = part.loc[part.timestamp_utc == pd.Timestamp("2026-01-02T00:21:00Z")].iloc[0]
+    assert bad["Active_Power_A__observation_count"] == 29
+    assert bad["Active_Power_B__observation_count"] == 30
+    assert bad.observation_count == 29
+    assert bad["Active_Power_B__usable"]
+    run = tmp_path / "phase"
+    manifest = detect_derconnect(phase_cfg, "chronos2:offline-fake", run, forecaster=FakeForecaster())
+    output = points(run, manifest)
+    assert set(output.signal) == {"Active_Power_B"}
+    assert manifest["calibration"]["E2451"]["signal"] == "Active_Power_B"
+    review = tmp_path / "review"
+    review_bundle(run, review)
+    assert set(pd.read_csv(review / "annotation-template.csv").signal) == {"Active_Power_B"}
+    assert verify_bundle(run)["complete"]
+    exported = tmp_path / "export"
+    export_bundle(run, exported, csv=True, hourly=True)
+    assert verify_bundle(exported)["complete"]
+
+
 def test_staging_counts_and_chunk_invariance(staged, tmp_path):
     cfg, _ = staged
     original = json.loads((Path(cfg["staged"]) / "stage-manifest.json").read_text())

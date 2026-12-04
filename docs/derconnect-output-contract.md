@@ -6,12 +6,18 @@ The machine-readable column/type/nullability/key definitions are in
 empty cells for null. Intervals are half-open. Prediction keys are run, detector,
 meter, signal and UTC bin start. Empty event files retain their complete schema.
 
-`actual` is one-minute mean total source power; units remain `source_unconfirmed`
+`actual` is the one-minute mean of the selected power signal; units remain `source_unconfirmed`
 until confirmed. Negative and measured-zero demand remain valid values. `q50` and
 `expected_power` are the median forecast. Other q columns are minute quantiles;
 seasonal naive and rolling median use degenerate point quantiles (see manifest).
 `available_at_utc` is bin end. `forecast_origin_utc` is the latest context bin end,
 equal to the target bin start. `horizon_steps=1`.
+
+Newly staged data also supports a single configured active-power phase per run.
+Set `detection.signal` to `Active_Power_A`, `Active_Power_B`, or `Active_Power_C`;
+the default is `total_active_power`. Each phase has its own validity, coverage,
+calibration, identifiers and annotations. Phase columns must match the configured
+preparation columns. Earlier stages without phase fields require a new stage.
 
 Raw `anomaly_flag` is nullable integer 0/1: null means unscored, never normal.
 `prediction_status` is scored, warmup, insufficient_coverage, invalid_input, or
