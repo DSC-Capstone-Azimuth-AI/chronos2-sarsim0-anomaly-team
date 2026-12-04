@@ -34,11 +34,13 @@ SARSIM_DEFAULTS = {
 
 _TUPLE_FIELDS = {f.name for f in fields(SarSimConfig) if f.name.endswith("_range")}
 
-_PROFILE_KEYS = {"grid_profile"}
+_PROFILE_KEYS = {"grid_profile", "grid_prob"}
 
 def _grid_profile(overrides: dict | None) -> str | None:
     return (overrides or {}).get("grid_profile")
 
+def _grid_prob(overrides: dict | None) -> float:
+    return float((overrides or {}).get("grid_prob", 1.0))
 
 def apply_hourly_grid_profile(series: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """Layer a randomized weekday/weekend building schedule onto a SarSim0 series."""
@@ -47,33 +49,37 @@ def apply_hourly_grid_profile(series: np.ndarray, rng: np.random.Generator) -> n
     hour = t % 24.0
     day = (t // 24.0) % 7.0  # 0..4 weekdays, 5..6 weekend
 
-    # Trapezoidal daily duty cycle: sharp morning ramp, flat daytime plateau, evening ramp-down
-    start_h = rng.uniform(5.0, 8.5)
-    ramp_up = rng.uniform(1.0, 2.5)
-    end_h = rng.uniform(16.5, 22.5)
-    ramp_dn = rng.uniform(1.0, 2.5)
+    # Smooth trapezoidal/ramped daily duty cycle
+    start_h = rng.uniform(5.5, 10.0)
+    ramp_up = rng.uniform(0.5, 2.5)
+    end_h = rng.uniform(16.0, 22.0)
+    ramp_dn = rng.uniform(0.5, 2.5)
 
     up = np.clip((hour - start_h) / ramp_up, 0.0, 1.0)
     dn = np.clip((end_h - hour) / ramp_dn, 0.0, 1.0)
     daily = np.minimum(up, dn)
 
-    # 5 active weekdays + 2 reduced-load weekend days
-    weekend_scale = rng.uniform(0.15, 0.55)
+    # Covers flat 24/7 facilities (weekend_scale ~ 1.0) through steep office drops (~0.25)
+    weekend_scale = rng.uniform(0.25, 1.0)
     day_scale = np.where(day < 5.0, 1.0, weekend_scale)
 
-    baseload = rng.uniform(30.0, 80.0)
-    swing = baseload * rng.uniform(0.6, 1.8)
+    # Wide base-to-swing range (small swing = 24/7 lab, large swing = classroom/office)
+    baseload = float(np.exp(rng.uniform(np.log(20.0), np.log(400.0))))
+    swing = baseload * rng.uniform(0.15, 1.8)
     schedule = baseload + swing * daily * day_scale
 
-    # Standardize raw SarSim0 output (clipped to avoid +/-1e6 outliers) as heteroscedastic noise
+    # Standardize raw SarSim0 output (clipped to avoid +/-1e6 outliers)
     raw = np.nan_to_num(series.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     lo, hi = np.percentile(raw, [2, 98])
     raw = np.clip(raw, lo, hi)
     resid = (raw - np.mean(raw)) / (np.std(raw) + 1e-6)
 
-    # Noise scales with active load so nights/weekends stay quiet and weekdays vary more
-    noise_amp = baseload * rng.uniform(0.03, 0.08) + swing * daily * day_scale * rng.uniform(0.06, 0.16)
-    return np.maximum(schedule + resid * noise_amp, baseload * 0.5)
+    # Wider heteroskedastic residual + noise so 98% intervals don't collapse
+    noise_amp = (
+        baseload * rng.uniform(0.05, 0.15)
+        + swing * daily * day_scale * rng.uniform(0.10, 0.25)
+    )
+    return np.maximum(schedule + resid * noise_amp, baseload * 0.25)
 
 def sarsim_config(context_length: int, prediction_length: int, overrides: dict | None = None) -> SarSimConfig:
     clean = {k: v for k, v in (overrides or {}).items() if k not in _PROFILE_KEYS}
@@ -86,10 +92,11 @@ def sarsim_config(context_length: int, prediction_length: int, overrides: dict |
     )
     
 class _GridProfileStream(IterableDataset):
-    def __init__(self, base: SarSim0StreamingDataset, profile: str, seed: int):
+    def __init__(self, base: SarSim0StreamingDataset, profile: str, grid_prob: float = 1.0, seed: int = 0):
         self.base = base
         self.profile = profile
-        self.seed = seed
+        self.grid_prob = float(grid_prob)
+        self.seed = int(seed)
 
     @property
     def batch_size(self) -> int:
@@ -97,19 +104,33 @@ class _GridProfileStream(IterableDataset):
         return self.base.batch_size
 
     def __iter__(self):
-        info = torch.utils.data.get_worker_info()
-        worker_id = info.id if info is not None else 0
+        worker = torch.utils.data.get_worker_info()
+        worker_id = worker.id if worker is not None else 0
         rng = np.random.default_rng(self.seed + 10_000 + worker_id)
+
         for batch in self.base:
-            ctx = batch["context"].numpy()
-            tgt = batch["future_target"].numpy()
-            c_len = ctx.shape[1]
-            out_ctx, out_tgt = np.empty_like(ctx), np.empty_like(tgt)
-            for i in range(ctx.shape[0]):
-                full = np.concatenate([ctx[i], tgt[i]])
-                shaped = apply_hourly_grid_profile(full, rng).astype(ctx.dtype)
-                out_ctx[i], out_tgt[i] = shaped[:c_len], shaped[c_len:]
-            yield {**batch, "context": torch.from_numpy(out_ctx), "future_target": torch.from_numpy(out_tgt)}
+            if self.profile != "hourly" or self.grid_prob <= 0.0:
+                yield batch
+                continue
+
+            ctx = batch["context"]
+            fut = batch["future_target"]
+            B = ctx.shape[0]
+            mask = rng.random(B) < self.grid_prob
+            if not mask.any():
+                yield batch
+                continue
+
+            ctx_out = ctx.clone()
+            fut_out = fut.clone()
+            c_len = ctx.shape[-1]
+            for i in np.flatnonzero(mask):
+                full = np.concatenate([ctx[i].numpy().ravel(), fut[i].numpy().ravel()])
+                shaped = apply_hourly_grid_profile(full, rng)
+                ctx_out[i] = torch.from_numpy(shaped[:c_len]).to(ctx.dtype).reshape_as(ctx[i])
+                fut_out[i] = torch.from_numpy(shaped[c_len:]).to(fut.dtype).reshape_as(fut[i])
+
+            yield {**batch, "context": ctx_out, "future_target": fut_out}
             
 def training_stream(data_cfg: dict) -> IterableDataset:
     """Infinite stream of Chronos-2 batches. Worker `i` is seeded with `seed + i`."""
@@ -124,7 +145,8 @@ def training_stream(data_cfg: dict) -> IterableDataset:
     )
     profile = _grid_profile(data_cfg.get("sarsim"))
     if profile == "hourly":
-        return _GridProfileStream(base, profile, data_cfg["seed"])
+        grid_prob = _grid_prob(data_cfg.get("sarsim"))
+        return _GridProfileStream(base, profile, grid_prob=grid_prob, seed=data_cfg["seed"])
     if profile is not None:
         raise ValueError(f"Unknown sarsim.grid_profile: {profile!r}")
     return base

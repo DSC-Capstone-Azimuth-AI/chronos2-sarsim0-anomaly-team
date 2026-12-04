@@ -1,0 +1,23 @@
+inherit: chronos2-ft-5k.yaml
+name: chronos2-ft-5k-s12-48-hourly-raw
+
+data:
+  num_workers: 8
+  sarsim:
+    s_range: [12, 48]
+    seasonality_pairs: [[0, 24], [12, 24]]
+    R_max: 0.2
+    D: 0
+    d_range: [0.0, 0.25]
+    poisson_lambda_range: [40.0, 150.0]
+    gamma_lambda_range: [40.0, 150.0]
+    gamma_kappa_range: [15.0, 50.0]
+    lognormal_kappa_range: [0.2, 0.8]
+
+eval:
+  datasets: [sim_derconnect_1h_test, sim_iid, sim_ood_season, m4_quarterly, m4_monthly]
+
+wandb:
+  enabled: true
+  group: sarsim-derconnect-ablation
+  tags: [derconnect-1h, raw-sarima]
