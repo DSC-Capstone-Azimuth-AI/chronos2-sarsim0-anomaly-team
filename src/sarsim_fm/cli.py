@@ -79,9 +79,8 @@ def cmd_stage_m4(args) -> None:
 
 def cmd_make_sim(args) -> None:
     from sarsim_fm.config import load_config
-    from sarsim_fm.data.sim import make_heldout_split
-
     from sarsim_fm.data.eval_sets import STANDARD_SHA256, eval_set_path
+    from sarsim_fm.data.sim import make_heldout_split
 
     cfg = load_config(args.config, args.set)
     for name, split in cfg["splits"].items():
