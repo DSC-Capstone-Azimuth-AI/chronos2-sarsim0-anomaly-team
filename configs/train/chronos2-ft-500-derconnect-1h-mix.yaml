@@ -1,0 +1,20 @@
+inherit: chronos2-ft-5k.yaml
+name: chronos2-ft-500-derconnect-1h-mix
+
+train:
+  max_steps: 500
+  warmup_steps: 50
+
+data:
+  num_workers: 8
+  sarsim:
+    grid_profile: hourly
+    grid_prob: 0.20
+
+eval:
+  datasets: [sim_derconnect_1h_test, sim_iid, sim_ood_season, m4_quarterly, m4_monthly]
+
+wandb:
+  enabled: true
+  group: sarsim-derconnect-ablation
+  tags: [derconnect-1h, grid-profile, grid-mix]
