@@ -64,7 +64,7 @@ Record those for strict reproduction.
 ### 1. Stage evaluation data
 
 ```bash
-uv run sfm make-sim     # held-out sim sets from configs/data/sim-heldout.yaml
+uv run sfm make-sim     # held-out sim sets; to compare with reported scores, copy the standard sets from NRP instead (docs/evaluation.md)
 
 mkdir -p external
 git clone --depth 1 --filter=blob:none --sparse \

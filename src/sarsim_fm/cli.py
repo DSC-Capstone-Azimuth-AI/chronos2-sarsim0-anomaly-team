@@ -81,10 +81,19 @@ def cmd_make_sim(args) -> None:
     from sarsim_fm.config import load_config
     from sarsim_fm.data.sim import make_heldout_split
 
+    from sarsim_fm.data.eval_sets import STANDARD_SHA256, eval_set_path
+
     cfg = load_config(args.config, args.set)
     for name, split in cfg["splits"].items():
-        if not args.only or name in args.only:
-            make_heldout_split(name, split, cfg.get("defaults", {}))
+        if args.only and name not in args.only:
+            continue
+        if eval_set_path(name).exists() and not args.overwrite:
+            print(f"Skipping {name}: {eval_set_path(name)} exists (pass --overwrite to regenerate)")
+            continue
+        if name in STANDARD_SHA256:
+            print(f"WARNING: regenerating {name} will not reproduce the standard copy; "
+                  "copy it from the NRP volume instead (see docs/evaluation.md).", file=sys.stderr)
+        make_heldout_split(name, split, cfg.get("defaults", {}))
 
 
 def cmd_make_anomaly_sim(args) -> None:
@@ -206,10 +215,19 @@ def _file_sha256(path: Path) -> str | None:
 
 
 def _dataset_hashes(names: list[str] | None) -> dict[str, str | None]:
+    from sarsim_fm.data import eval_sets
     from sarsim_fm.data.eval_sets import EVAL_DIR, eval_set_path
 
+    standard = getattr(eval_sets, "STANDARD_SHA256", {})
     names = names if names else sorted(p.stem for p in EVAL_DIR.glob("*.parquet"))
-    return {name: _file_sha256(eval_set_path(name)) for name in names}
+    hashes = {name: _file_sha256(eval_set_path(name)) for name in names}
+    for name, digest in hashes.items():
+        expected = standard.get(name)
+        if expected and digest and digest != expected:
+            print(f"WARNING: {eval_set_path(name)} is not the standard {name} copy "
+                  f"(sha256 {digest[:12]}, expected {expected[:12]}). Scores will not be comparable; "
+                  "copy it from the NRP volume (see docs/evaluation.md).", file=sys.stderr)
+    return hashes
 
 
 def _reproducibility_info(cfg: dict, runtime, datasets: list[str] | None) -> dict:
@@ -482,6 +500,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--config", default=DEFAULT_SIM_CONFIG)
     p.add_argument("--only", nargs="*", help="split names to build (default: all)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--overwrite", action="store_true", help="replace eval sets that already exist")
     p.set_defaults(func=cmd_make_sim)
 
     p = sub.add_parser("make-anomaly-sim", help="generate fixed synthetic anomaly and normal splits")

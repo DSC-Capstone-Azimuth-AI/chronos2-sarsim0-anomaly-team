@@ -38,6 +38,14 @@ class EvalSet:
         return len(self.item_ids)
 
 
+# Canonical copies live on the NRP volume (/data/data/eval). SarSim0 generation is not
+# bit-reproducible across machines, so copy these files instead of rerunning `sfm make-sim`.
+STANDARD_SHA256 = {
+    "sim_iid": "a038c2af4671c6161939018426d92951b40e2b6917f30747917bd8e134a9f1a2",
+    "sim_ood_season": "0df7f2b1c6626f1f1e1e307e0c41d7b1014edfa852034a06c45693f848b8e9a7",
+}
+
+
 def eval_set_path(name: str) -> Path:
     return EVAL_DIR / f"{name}.parquet"
 
